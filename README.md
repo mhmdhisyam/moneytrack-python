@@ -110,7 +110,7 @@ Saat aplikasi pertama dijalankan, kategori berikut otomatis dibuat:
 
 ### 1. Masuk ke folder project
 ```bash
-cd /home/oxyzm/project/Money_Tracker/moneytrack-python
+cd /moneytrack-python
 ```
 
 ### 2. Jalankan aplikasi
