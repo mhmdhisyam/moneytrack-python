@@ -31,6 +31,7 @@ MoneyTrack adalah aplikasi desktop sederhana untuk membantu mahasiswa mencatat p
 ### 4. Kualitas Kode / Teknis
 - Arsitektur dipisah per layer: `ui/`, `modules/`, `database/`
 - Database Microsoft Access (`moneytrack.accdb`) lewat `pyodbc` + driver ACE
+- File `.accdb` dibuat otomatis saat pertama kali dijalankan menggunakan `msaccessdb`
 - SQLite (`moneytrack.db`) tetap tersedia sebagai backend pengembangan di Linux/macOS
 - Semua query SQL menggunakan **parameterized queries** (`?`)
 - Validasi input dan penanganan error (`try-except`) agar aplikasi tidak mudah crash
@@ -41,6 +42,7 @@ MoneyTrack adalah aplikasi desktop sederhana untuk membantu mahasiswa mencatat p
 - **Python 3**
 - **Tkinter / ttk** (GUI desktop)
 - **Microsoft Access** (`pyodbc` + Microsoft Access Database Engine) — backend utama
+- **msaccessdb** — membuat file `.accdb` kosong secara otomatis (driver ODBC Access tidak bisa membuat database baru)
 - **SQLite3** — backend alternatif untuk pengembangan di Linux/macOS
 - **hashlib / hmac / secrets (`os.urandom`)** untuk hashing password PBKDF2-HMAC
 
@@ -152,9 +154,13 @@ Saat aplikasi pertama dijalankan, kategori berikut otomatis dibuat:
    ```
 
 Saat pertama kali dijalankan, aplikasi akan otomatis:
-- membuat file `moneytrack.accdb` (jika belum ada)
+- membuat file `moneytrack.accdb` (jika belum ada) menggunakan paket `msaccessdb`
+  — driver ODBC Access sendiri tidak bisa membuat file database baru
 - membuat tabel yang dibutuhkan
 - mengisi kategori default
+
+> Catatan: `msaccessdb` sudah termasuk di `requirements.txt`, jadi cukup
+> `pip install -r requirements.txt`.
 
 ### B. Di Linux/macOS (pengembangan, memakai SQLite)
 
@@ -217,6 +223,14 @@ Untuk memeriksa semuanya sekaligus, jalankan:
 
 ```bash
 python tools/check_access_driver.py
+```
+
+### Error: `No module named 'msaccessdb'`
+Paket `msaccessdb` dibutuhkan untuk membuat file `moneytrack.accdb` pertama kali.
+Jalankan:
+
+```bash
+pip install -r requirements.txt
 ```
 
 ### Error: `Unable to open database file` / `.accdb` tidak bisa dibuat

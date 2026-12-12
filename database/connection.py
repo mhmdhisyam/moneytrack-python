@@ -165,13 +165,10 @@ class Cursor:
 
         # Access: pakai metadata ODBC (SQLTables), lebih aman daripada
         # membaca MSysObjects yang bisa saja tidak bisa diakses.
-        raw = self._raw.cursor()
-        try:
-            for _ in raw.tables(table=name, tableType="TABLE").fetchall():
-                return True
-            return False
-        finally:
-            raw.close()
+        # Catatan: ``pyodbc`` memakai cursor yang sama, jangan ditutup di sini
+        # karena cursor ini masih dipakai untuk query berikutnya.
+        tables = self._raw.tables(table=name, tableType="TABLE")
+        return tables.fetchone() is not None
 
     @property
     def rowcount(self) -> int:
@@ -253,6 +250,34 @@ class Connection:
         self._raw.close()
 
 
+def _ensure_access_db() -> None:
+    """Buat file ``.accdb`` kosong jika belum ada.
+
+    Driver ODBC Access tidak bisa membuat database baru (Access tidak
+    mendukung ``CREATE DATABASE``). Paket ``msaccessdb`` membuat file kosong
+    tanpa perlu Microsoft Access terpasang, lalu tabel dibuat oleh
+    :func:`database.schema.init_db`.
+    """
+    if DB_PATH.exists():
+        return
+
+    try:
+        import msaccessdb
+    except ImportError as exc:
+        raise RuntimeError(
+            "File database Access belum ada dan paket 'msaccessdb' belum "
+            "terpasang. Jalankan: pip install msaccessdb"
+        ) from exc
+
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        msaccessdb.create(str(DB_PATH))
+    except Exception as exc:  # pragma: no cover - bergantung environment
+        raise RuntimeError(
+            f"Gagal membuat file database Access baru ({DB_PATH}): {exc}"
+        ) from exc
+
+
 def get_connection(*, autocommit: bool = False) -> Connection:
     """Buat dan kembalikan koneksi database sesuai backend aktif.
 
@@ -278,7 +303,8 @@ def get_connection(*, autocommit: bool = False) -> Connection:
         return Connection(conn, "sqlite")
 
     # --- Microsoft Access -------------------------------------------------
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    # Pastikan file .accdb sudah ada sebelum membuka koneksi.
+    _ensure_access_db()
     conn_str = f"DRIVER={{{ACCESS_DRIVER}}};DBQ={DB_PATH};"
 
     try:

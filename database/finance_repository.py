@@ -2,39 +2,34 @@
 
 Query di sini bersifat read-only (agregasi) dan selalu difilter per user_id
 untuk menjaga isolasi data.
+
+Catatan backend: fungsi khas Access seperti ``Nz`` dan ``IIf`` TIDAK tersedia
+lewat driver ODBC (hanya ada di aplikasi Access). Karena itu agregasi dihitung
+dengan query ``SUM``/``COUNT`` standar agar compatible dengan Access dan
+SQLite sekaligus.
 """
 
 from __future__ import annotations
 
-from database.connection import CONNECTION_ERRORS, Row, get_connection, is_access
+from database.connection import CONNECTION_ERRORS, Row, get_connection
 
 
-def _summary_query() -> str:
-    """Query agregasi sesuai dialek backend yang aktif.
-
-    Access tidak mengenal ``CASE WHEN`` dan ``COALESCE``; padanannya adalah
-    ``IIf`` dan ``Nz``.
-    """
-    if is_access():
-        return """
-            SELECT
-                Nz(SUM(IIf(c.type = 'Income', t.amount, 0)), 0) AS total_income,
-                Nz(SUM(IIf(c.type = 'Expense', t.amount, 0)), 0) AS total_expense,
-                COUNT(*) AS transaction_count
-            FROM transactions AS t
-            INNER JOIN categories AS c ON c.id = t.category_id
-            WHERE t.user_id = ?;
+def _sum_amount(conn, user_id: int, category_type: str) -> int:
+    """Jumlahkan nominal transaksi user untuk satu tipe kategori."""
+    cursor = conn.execute(
         """
-
-    return """
-        SELECT
-            COALESCE(SUM(CASE WHEN c.type = 'Income' THEN t.amount ELSE 0 END), 0) AS total_income,
-            COALESCE(SUM(CASE WHEN c.type = 'Expense' THEN t.amount ELSE 0 END), 0) AS total_expense,
-            COUNT(*) AS transaction_count
+        SELECT SUM(t.amount) AS total
         FROM transactions AS t
         INNER JOIN categories AS c ON c.id = t.category_id
-        WHERE t.user_id = ?;
-    """
+        WHERE t.user_id = ? AND c.type = ?;
+        """,
+        (user_id, category_type),
+    )
+    row = cursor.fetchone()
+    if row is None or row["total"] is None:
+        # SUM tanpa baris mengembalikan NULL -> perlakukan sebagai 0.
+        return 0
+    return int(row["total"])
 
 
 def get_financial_summary(user_id: int) -> Row:
@@ -45,11 +40,23 @@ def get_financial_summary(user_id: int) -> Row:
     """
     try:
         with get_connection() as conn:
-            cursor = conn.execute(_summary_query(), (user_id,))
-            row = cursor.fetchone()
-            if row is None:
-                # Seharusnya tidak terjadi untuk query agregasi, tapi tetap aman.
-                raise RuntimeError("Ringkasan keuangan tidak tersedia.")
-            return row
+            total_income = _sum_amount(conn, user_id, "Income")
+            total_expense = _sum_amount(conn, user_id, "Expense")
+
+            count_row = conn.execute(
+                """
+                SELECT COUNT(*) AS count
+                FROM transactions AS t
+                INNER JOIN categories AS c ON c.id = t.category_id
+                WHERE t.user_id = ?;
+                """,
+                (user_id,),
+            ).fetchone()
+            transaction_count = int(count_row["count"]) if count_row is not None else 0
+
+            return Row(
+                ("total_income", "total_expense", "transaction_count"),
+                (total_income, total_expense, transaction_count),
+            )
     except CONNECTION_ERRORS as exc:
         raise RuntimeError(f"Gagal mengambil ringkasan keuangan: {exc}") from exc

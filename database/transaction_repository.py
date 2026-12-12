@@ -14,7 +14,6 @@ from database.connection import (
     INTEGRITY_ERRORS,
     Row,
     get_connection,
-    is_access,
 )
 
 # Query dasar dengan JOIN agar UI mendapat nama & tipe kategori sekaligus.
@@ -40,8 +39,12 @@ def _now() -> str:
 
 
 def _wildcard() -> str:
-    """Karakter wildcard LIKE: Access memakai '*', SQLite memakai '%'."""
-    return "*" if is_access() else "%"
+    """Karakter wildcard LIKE.
+
+    Lewat ODBC, Access maupun SQLite sama-sama memakai wildcard ANSI ``%``.
+    (``*`` hanya berlaku di UI Access, bukan di driver ODBC.)
+    """
+    return "%"
 
 
 def create_transaction(
