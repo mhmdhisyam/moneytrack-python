@@ -6,10 +6,16 @@ user hanya boleh mengakses transaksinya sendiri.
 
 from __future__ import annotations
 
-import sqlite3
+from datetime import datetime
 from typing import Optional
 
-from database.connection import get_connection
+from database.connection import (
+    CONNECTION_ERRORS,
+    INTEGRITY_ERRORS,
+    Row,
+    get_connection,
+    is_access,
+)
 
 # Query dasar dengan JOIN agar UI mendapat nama & tipe kategori sekaligus.
 _BASE_SELECT = """
@@ -23,9 +29,19 @@ _BASE_SELECT = """
         t.description,
         t.transaction_date,
         t.created_at
-    FROM transactions t
-    JOIN categories c ON c.id = t.category_id
+    FROM transactions AS t
+    INNER JOIN categories AS c ON c.id = t.category_id
 """
+
+
+def _now() -> str:
+    """Timestamp lokal dengan format yang sama di SQLite maupun Access."""
+    return datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _wildcard() -> str:
+    """Karakter wildcard LIKE: Access memakai '*', SQLite memakai '%'."""
+    return "*" if is_access() else "%"
 
 
 def create_transaction(
@@ -38,19 +54,27 @@ def create_transaction(
     """Simpan transaksi baru milik user dan kembalikan ID-nya."""
     try:
         with get_connection() as conn:
-            cursor = conn.execute(
+            return conn.insert(
                 """
-                INSERT INTO transactions (user_id, category_id, amount, description, transaction_date)
-                VALUES (?, ?, ?, ?, ?);
+                INSERT INTO transactions
+                    (user_id, category_id, amount, description,
+                     transaction_date, created_at)
+                VALUES (?, ?, ?, ?, ?, ?);
                 """,
-                (user_id, category_id, amount, description, transaction_date),
+                (
+                    user_id,
+                    category_id,
+                    amount,
+                    description,
+                    transaction_date,
+                    _now(),
+                ),
             )
-            return int(cursor.lastrowid)
-    except sqlite3.IntegrityError as e:
+    except INTEGRITY_ERRORS as exc:
         # Bisa terjadi bila category_id/user_id tidak valid (FK).
-        raise ValueError("Kategori atau user tidak valid.") from e
-    except (sqlite3.Error, RuntimeError) as e:
-        raise RuntimeError(f"Gagal menyimpan transaksi: {e}") from e
+        raise ValueError("Kategori atau user tidak valid.") from exc
+    except CONNECTION_ERRORS as exc:
+        raise RuntimeError(f"Gagal menyimpan transaksi: {exc}") from exc
 
 
 def get_transactions(
@@ -58,7 +82,7 @@ def get_transactions(
     *,
     keyword: str = "",
     category_id: Optional[int] = None,
-) -> list[sqlite3.Row]:
+) -> list[Row]:
     """Ambil daftar transaksi milik user, dengan opsi cari & filter kategori.
 
     Args:
@@ -76,7 +100,8 @@ def get_transactions(
 
         if keyword:
             # LIKE dengan parameterized query tetap aman (bukan string concat).
-            like = f"%{keyword}%"
+            wildcard = _wildcard()
+            like = f"{wildcard}{keyword}{wildcard}"
             query += " AND (t.description LIKE ? OR c.name LIKE ?)"
             params.extend([like, like])
 
@@ -84,12 +109,12 @@ def get_transactions(
 
         with get_connection() as conn:
             cursor = conn.execute(query, tuple(params))
-            return list(cursor.fetchall())
-    except (sqlite3.Error, RuntimeError) as e:
-        raise RuntimeError(f"Gagal mengambil daftar transaksi: {e}") from e
+            return cursor.fetchall()
+    except CONNECTION_ERRORS as exc:
+        raise RuntimeError(f"Gagal mengambil daftar transaksi: {exc}") from exc
 
 
-def get_transaction_by_id(transaction_id: int, user_id: int) -> sqlite3.Row | None:
+def get_transaction_by_id(transaction_id: int, user_id: int) -> Optional[Row]:
     """Ambil satu transaksi milik user berdasarkan ID transaksi."""
     try:
         with get_connection() as conn:
@@ -98,8 +123,8 @@ def get_transaction_by_id(transaction_id: int, user_id: int) -> sqlite3.Row | No
                 (transaction_id, user_id),
             )
             return cursor.fetchone()
-    except (sqlite3.Error, RuntimeError) as e:
-        raise RuntimeError(f"Gagal mengambil transaksi: {e}") from e
+    except CONNECTION_ERRORS as exc:
+        raise RuntimeError(f"Gagal mengambil transaksi: {exc}") from exc
 
 
 def update_transaction(
@@ -122,10 +147,10 @@ def update_transaction(
                 (category_id, amount, description, transaction_date, transaction_id, user_id),
             )
             return cursor.rowcount > 0
-    except sqlite3.IntegrityError as e:
-        raise ValueError("Kategori tidak valid.") from e
-    except (sqlite3.Error, RuntimeError) as e:
-        raise RuntimeError(f"Gagal memperbarui transaksi: {e}") from e
+    except INTEGRITY_ERRORS as exc:
+        raise ValueError("Kategori tidak valid.") from exc
+    except CONNECTION_ERRORS as exc:
+        raise RuntimeError(f"Gagal memperbarui transaksi: {exc}") from exc
 
 
 def delete_transaction(transaction_id: int, user_id: int) -> bool:
@@ -137,5 +162,5 @@ def delete_transaction(transaction_id: int, user_id: int) -> bool:
                 (transaction_id, user_id),
             )
             return cursor.rowcount > 0
-    except (sqlite3.Error, RuntimeError) as e:
-        raise RuntimeError(f"Gagal menghapus transaksi: {e}") from e
+    except CONNECTION_ERRORS as exc:
+        raise RuntimeError(f"Gagal menghapus transaksi: {exc}") from exc

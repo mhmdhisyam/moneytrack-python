@@ -1,6 +1,6 @@
 # MoneyTrack
 
-**Aplikasi Desktop Manajemen Keuangan Pribadi (Python + Tkinter + SQLite)**
+**Aplikasi Desktop Manajemen Keuangan Pribadi (Python + Tkinter + Microsoft Access)**
 
 MoneyTrack adalah aplikasi desktop sederhana untuk membantu mahasiswa mencatat pemasukan/pengeluaran, melihat ringkasan keuangan, dan mengelola transaksi secara personal. Proyek ini dibuat bertahap sebagai proyek pembelajaran dengan fokus pada struktur kode yang rapi, modular, dan aman untuk level pemula-menengah.
 
@@ -30,7 +30,8 @@ MoneyTrack adalah aplikasi desktop sederhana untuk membantu mahasiswa mencatat p
 
 ### 4. Kualitas Kode / Teknis
 - Arsitektur dipisah per layer: `ui/`, `modules/`, `database/`
-- SQLite lokal (`moneytrack.db`) dengan `PRAGMA foreign_keys = ON`
+- Database Microsoft Access (`moneytrack.accdb`) lewat `pyodbc` + driver ACE
+- SQLite (`moneytrack.db`) tetap tersedia sebagai backend pengembangan di Linux/macOS
 - Semua query SQL menggunakan **parameterized queries** (`?`)
 - Validasi input dan penanganan error (`try-except`) agar aplikasi tidak mudah crash
 - Mata uang Rupiah disimpan sebagai `INTEGER` (tanpa desimal)
@@ -39,7 +40,8 @@ MoneyTrack adalah aplikasi desktop sederhana untuk membantu mahasiswa mencatat p
 
 - **Python 3**
 - **Tkinter / ttk** (GUI desktop)
-- **SQLite3** (database lokal)
+- **Microsoft Access** (`pyodbc` + Microsoft Access Database Engine) — backend utama
+- **SQLite3** — backend alternatif untuk pengembangan di Linux/macOS
 - **hashlib / hmac / secrets (`os.urandom`)** untuk hashing password PBKDF2-HMAC
 
 ## Struktur Proyek
@@ -47,10 +49,12 @@ MoneyTrack adalah aplikasi desktop sederhana untuk membantu mahasiswa mencatat p
 ```text
 moneytrack-python/
 ├── main.py                      # Entry point aplikasi + navigasi antar layar
-├── moneytrack.db                # Database SQLite lokal (dibuat otomatis saat runtime)
-├── database/                    # Data Access Layer (SQL/SQLite)
+├── requirements.txt             # Dependensi Python (pyodbc)
+├── moneytrack.accdb             # Database Microsoft Access (dibuat saat runtime)
+├── moneytrack.db                # Database SQLite (khusus backend sqlite)
+├── database/                    # Data Access Layer
 │   ├── __init__.py
-│   ├── connection.py            # Koneksi DB + konfigurasi PRAGMA foreign_keys
+│   ├── connection.py            # Koneksi Access/SQLite + wrapper Row/Cursor
 │   ├── schema.py                # Pembuatan tabel + seeding kategori default
 │   ├── user_repository.py       # Query user (create/get)
 │   ├── category_repository.py   # Query kategori
@@ -62,6 +66,9 @@ moneytrack-python/
 │   ├── transaction.py           # Validasi & use-case transaksi
 │   ├── finance.py               # Perhitungan ringkasan dashboard
 │   └── utils.py                 # Helper bersama (format Rupiah)
+├── tools/
+│   ├── check_access_driver.py       # Cek driver Access di Windows
+│   └── migrate_sqlite_to_access.py  # Salin data SQLite -> Access
 └── ui/                          # Presentation Layer (Tkinter/ttk)
     ├── __init__.py
     ├── styles.py                # Tema/style UI (warna, font, komponen ttk)
@@ -73,7 +80,30 @@ moneytrack-python/
 
 ## Desain Database
 
-Aplikasi menggunakan database SQLite lokal bernama `moneytrack.db`.
+Backend dipilih lewat environment variable `DB_BACKEND`:
+
+| Nilai | Backend | Default di |
+|---|---|---|
+| `access` | Microsoft Access (`moneytrack.accdb`) | Windows |
+| `sqlite` | SQLite (`moneytrack.db`) | Linux/macOS |
+
+Lokasi file database bisa diganti dengan `MONEYTRACK_DB=/path/ke/file`. Contoh:
+
+```bash
+# Windows (PowerShell)
+$env:DB_BACKEND="access"; python main.py
+
+# Linux (pengembangan)
+DB_BACKEND=sqlite python3 main.py
+```
+
+### Perbedaan tipe data per backend
+| Konsep | SQLite | Access |
+|---|---|---|
+| Primary key auto | `INTEGER PRIMARY KEY AUTOINCREMENT` | `COUNTER PRIMARY KEY` |
+| Teks | `TEXT` | `TEXT(n)` |
+| Timestamp | `TEXT` + default `datetime('now')` | `TEXT(19)`, diisi dari Python |
+| `CHECK` / `ON DELETE` | didukung | tidak didukung via DDL ODBC |
 
 ### Tabel `users`
 - `id` (PK)
@@ -108,26 +138,43 @@ Saat aplikasi pertama dijalankan, kategori berikut otomatis dibuat:
 
 ## Cara Menjalankan Project
 
-### 1. Masuk ke folder project
-```bash
-cd /moneytrack-python
-```
+### A. Di Windows (menggunakan Microsoft Access)
 
-### 2. Jalankan aplikasi
-```bash
-python3 main.py
-```
-
-Atau (tergantung sistem):
-
-```bash
-python main.py
-```
+1. Install **Microsoft Access Database Engine 2016 Redistributable** yang bitness-nya
+   sama dengan Python kamu (x64 untuk Python 64-bit).
+2. Install dependensi:
+   ```bash
+   pip install -r requirements.txt
+   ```
+3. Masuk ke folder project lalu jalankan:
+   ```bash
+   python main.py
+   ```
 
 Saat pertama kali dijalankan, aplikasi akan otomatis:
-- membuat file `moneytrack.db` (jika belum ada)
+- membuat file `moneytrack.accdb` (jika belum ada)
 - membuat tabel yang dibutuhkan
 - mengisi kategori default
+
+### B. Di Linux/macOS (pengembangan, memakai SQLite)
+
+```bash
+cd moneytrack-python
+DB_BACKEND=sqlite python3 main.py
+```
+
+Atau cukup `python3 main.py` (di Linux default-nya memang `sqlite`).
+
+### C. Migrasi data lama dari SQLite ke Access
+
+Jalankan di Windows (setelah driver Access terpasang):
+
+```bash
+python tools/migrate_sqlite_to_access.py
+```
+
+Skrip ini menyalin seluruh isi `moneytrack.db` ke `moneytrack.accdb` dengan ID
+yang sama, lalu menampilkan perbandingan jumlah baris.
 
 ## Troubleshooting
 
@@ -154,11 +201,42 @@ Setelah install, jalankan lagi:
 python3 main.py
 ```
 
+### Error: driver Access tidak ditemukan
+Pesan seperti `Data source name not found` / `Driver not found` berarti
+**Microsoft Access Database Engine** belum terpasang, atau bitness-nya tidak
+sama dengan Python. Cek dengan:
+
+```bash
+python -c "import struct; print(struct.calcsize('P') * 8, 'bit')"
+```
+
+Kalau hasilnya `64 bit`, install Access Database Engine **x64**. Jika `32 bit`,
+install yang **x86**.
+
+Untuk memeriksa semuanya sekaligus, jalankan:
+
+```bash
+python tools/check_access_driver.py
+```
+
+### Error: `Unable to open database file` / `.accdb` tidak bisa dibuat
+Pastikan folder project punya izin tulis, dan file `.accdb` tidak sedang dibuka
+di aplikasi Microsoft Access lain (file lock `.laccdb`).
+
+### Error: `pip install pyodbc` gagal (build error)
+Biasanya karena versi Python terlalu baru dan belum ada wheel siap pakai.
+Gunakan Python **3.12/3.13 64-bit** di Windows, lalu install ulang:
+
+```bash
+pip install -r requirements.txt
+```
+
 ## Catatan Pengembangan
 
 - Proyek ini dikerjakan secara bertahap (setup database, auth, CRUD transaksi, dashboard, lalu polish UI).
 - Fokus utama proyek: pembelajaran Python desktop app, pemisahan layer, dan praktik dasar keamanan (hashing password + parameterized query).
-- Database `moneytrack.db` adalah file lokal; jangan di-commit jika berisi data pribadi.
+- Database Access (`.accdb`) dan SQLite (`.db`) adalah file lokal; jangan di-commit jika berisi data pribadi.
+- Backend Access tidak mendukung `CHECK` dan `ON DELETE` lewat DDL ODBC, sehingga validasi tetap dilakukan di layer `modules/` (nominal, kategori, dan pemilik data).
 
 ## Author
 

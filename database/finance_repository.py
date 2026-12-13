@@ -6,12 +6,38 @@ untuk menjaga isolasi data.
 
 from __future__ import annotations
 
-import sqlite3
-
-from database.connection import get_connection
+from database.connection import CONNECTION_ERRORS, Row, get_connection, is_access
 
 
-def get_financial_summary(user_id: int) -> sqlite3.Row:
+def _summary_query() -> str:
+    """Query agregasi sesuai dialek backend yang aktif.
+
+    Access tidak mengenal ``CASE WHEN`` dan ``COALESCE``; padanannya adalah
+    ``IIf`` dan ``Nz``.
+    """
+    if is_access():
+        return """
+            SELECT
+                Nz(SUM(IIf(c.type = 'Income', t.amount, 0)), 0) AS total_income,
+                Nz(SUM(IIf(c.type = 'Expense', t.amount, 0)), 0) AS total_expense,
+                COUNT(*) AS transaction_count
+            FROM transactions AS t
+            INNER JOIN categories AS c ON c.id = t.category_id
+            WHERE t.user_id = ?;
+        """
+
+    return """
+        SELECT
+            COALESCE(SUM(CASE WHEN c.type = 'Income' THEN t.amount ELSE 0 END), 0) AS total_income,
+            COALESCE(SUM(CASE WHEN c.type = 'Expense' THEN t.amount ELSE 0 END), 0) AS total_expense,
+            COUNT(*) AS transaction_count
+        FROM transactions AS t
+        INNER JOIN categories AS c ON c.id = t.category_id
+        WHERE t.user_id = ?;
+    """
+
+
+def get_financial_summary(user_id: int) -> Row:
     """Hitung ringkasan keuangan milik satu user.
 
     Returns:
@@ -19,22 +45,11 @@ def get_financial_summary(user_id: int) -> sqlite3.Row:
     """
     try:
         with get_connection() as conn:
-            cursor = conn.execute(
-                """
-                SELECT
-                    COALESCE(SUM(CASE WHEN c.type = 'Income' THEN t.amount ELSE 0 END), 0) AS total_income,
-                    COALESCE(SUM(CASE WHEN c.type = 'Expense' THEN t.amount ELSE 0 END), 0) AS total_expense,
-                    COUNT(*) AS transaction_count
-                FROM transactions t
-                JOIN categories c ON c.id = t.category_id
-                WHERE t.user_id = ?;
-                """,
-                (user_id,),
-            )
+            cursor = conn.execute(_summary_query(), (user_id,))
             row = cursor.fetchone()
             if row is None:
                 # Seharusnya tidak terjadi untuk query agregasi, tapi tetap aman.
                 raise RuntimeError("Ringkasan keuangan tidak tersedia.")
             return row
-    except (sqlite3.Error, RuntimeError) as e:
-        raise RuntimeError(f"Gagal mengambil ringkasan keuangan: {e}") from e
+    except CONNECTION_ERRORS as exc:
+        raise RuntimeError(f"Gagal mengambil ringkasan keuangan: {exc}") from exc

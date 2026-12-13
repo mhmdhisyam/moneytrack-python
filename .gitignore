@@ -14,6 +14,11 @@ moneytrack.db
 *.db-wal
 *.db-shm
 
+# Microsoft Access (file database + file lock)
+*.accdb
+*.mdb
+*.laccdb
+
 # OS / editor
 .DS_Store
 Thumbs.db

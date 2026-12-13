@@ -1,14 +1,17 @@
 """Definisi skema database dan seeding data awal MoneyTrack.
 
-Modul ini bertanggung jawab membuat tabel dan mengisi data awal (kategori).
-Aman dipanggil berulang kali (idempotent).
+Modul ini membuat tabel untuk backend yang sedang aktif (Access atau SQLite)
+lalu mengisi kategori default. Aman dipanggil berulang kali (idempotent).
 """
 
 from __future__ import annotations
 
-import sqlite3
-
-from database.connection import get_connection
+from database.connection import (
+    CONNECTION_ERRORS,
+    Cursor,
+    get_connection,
+    is_access,
+)
 
 # Kategori default sesuai spesifikasi MVP.
 # "Lainnya" disediakan untuk kedua tipe agar user tetap bisa mencatat
@@ -25,24 +28,37 @@ DEFAULT_CATEGORIES: list[tuple[str, str]] = [
 ]
 
 
-def init_db() -> None:
+def init_db(*, seed_categories: bool = True) -> None:
     """Buat tabel (jika belum ada) dan isi data awal kategori.
+
+    Args:
+        seed_categories: False untuk melewati seeding (dipakai skrip migrasi
+            yang ingin menyalin data apa adanya).
 
     Raises:
         RuntimeError: jika inisialisasi database gagal.
     """
     try:
-        # Context manager: commit otomatis jika sukses, rollback jika ada exception.
-        with get_connection() as conn:
+        # DDL di Access sebaiknya dijalankan tanpa transaksi eksplisit.
+        with get_connection(autocommit=True) as conn:
             cursor = conn.cursor()
             _create_tables(cursor)
-            _seed_categories(cursor)
-    except (sqlite3.Error, RuntimeError) as e:
-        raise RuntimeError(f"Gagal inisialisasi database: {e}") from e
+            if seed_categories:
+                _seed_categories(cursor)
+    except CONNECTION_ERRORS as exc:
+        raise RuntimeError(f"Gagal inisialisasi database: {exc}") from exc
 
 
-def _create_tables(cursor: sqlite3.Cursor) -> None:
-    """Buat tabel users, categories, dan transactions."""
+def _create_tables(cursor: Cursor) -> None:
+    """Buat tabel users, categories, dan transactions sesuai backend."""
+    if is_access():
+        _create_tables_access(cursor)
+    else:
+        _create_tables_sqlite(cursor)
+
+
+def _create_tables_sqlite(cursor: Cursor) -> None:
+    """Skema SQLite (dipertahankan untuk pengembangan di Linux/macOS)."""
     cursor.execute(
         """
         CREATE TABLE IF NOT EXISTS users (
@@ -81,7 +97,60 @@ def _create_tables(cursor: sqlite3.Cursor) -> None:
     )
 
 
-def _seed_categories(cursor: sqlite3.Cursor) -> None:
+def _create_tables_access(cursor: Cursor) -> None:
+    """Skema Microsoft Access (ACE).
+
+    Perbedaan utama dibanding SQLite:
+    - ``AUTOINCREMENT`` -> ``COUNTER``
+    - ``TEXT`` wajib berukuran, mis. ``TEXT(255)``
+    - Tidak ada ``CREATE TABLE IF NOT EXISTS`` -> cek lewat metadata
+    - Tidak ada ``CHECK`` dan ``ON DELETE`` -> validasi dilakukan di layer
+      ``modules/`` (amount, kategori, dan pemilik data selalu dicek di sana)
+    - Tidak ada default ``datetime('now')`` -> ``created_at`` diisi dari Python
+    """
+    if not cursor.table_exists("users"):
+        cursor.execute(
+            """
+            CREATE TABLE users (
+                id            COUNTER PRIMARY KEY,
+                username      TEXT(30)  NOT NULL,
+                password_hash TEXT(255) NOT NULL,
+                created_at    TEXT(19)  NOT NULL
+            );
+            """
+        )
+        cursor.execute(
+            "CREATE UNIQUE INDEX idx_users_username ON users (username);"
+        )
+
+    if not cursor.table_exists("categories"):
+        cursor.execute(
+            """
+            CREATE TABLE categories (
+                id   COUNTER PRIMARY KEY,
+                name TEXT(50) NOT NULL,
+                type TEXT(10) NOT NULL
+            );
+            """
+        )
+
+    if not cursor.table_exists("transactions"):
+        cursor.execute(
+            """
+            CREATE TABLE transactions (
+                id               COUNTER PRIMARY KEY,
+                user_id          INTEGER NOT NULL,
+                category_id      INTEGER NOT NULL,
+                amount           INTEGER NOT NULL,
+                description      TEXT(255) NOT NULL,
+                transaction_date TEXT(10)  NOT NULL,
+                created_at       TEXT(19)  NOT NULL
+            );
+            """
+        )
+
+
+def _seed_categories(cursor: Cursor) -> None:
     """Isi kategori default sekali saja (idempotent).
 
     Dilewati jika tabel categories sudah berisi data, agar tidak duplikat
@@ -89,7 +158,7 @@ def _seed_categories(cursor: sqlite3.Cursor) -> None:
     """
     cursor.execute("SELECT COUNT(*) AS count FROM categories;")
     row = cursor.fetchone()
-    if row is None or row["count"] > 0:
+    if row is None or int(row["count"]) > 0:
         return
 
     # Parameterized query (executemany dengan placeholder ?) — aman dari SQL injection
